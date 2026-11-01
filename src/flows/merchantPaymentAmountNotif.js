@@ -12,8 +12,8 @@ const merchantPaymentAmountNotif = async ({ jiliContext, telegramTools, config }
     setTimeout(async () => {
       try {
         const nowParts = tools.getUtc8Parts()
-        const startTime = `${nowParts.year}-${nowParts.month}-${nowParts.day}`
-        const endTime = `${nowParts.year}-${nowParts.month}-${nowParts.day}`
+        const startTime = `${nowParts.year}-${String(nowParts.month).padStart(2, '0')}-${String(nowParts.day).padStart(2, '0')}`
+        const endTime = `${nowParts.year}-${String(nowParts.month).padStart(2, '0')}-${String(nowParts.day).padStart(2, '0')}`
         const nowTime = `${nowParts.month}/${nowParts.day} ${String(nowParts.hour).padStart(2, '0')}:${String(nowParts.minute).padStart(2, '0')}`
         await jiliTools.inputStartTimeEndTime({ page: jiliPage, startTime, endTime })
         await jiliTools.selectPageSize({ page: jiliPage, pageSizeIndex: map.selectMap.pageSize[500] })
