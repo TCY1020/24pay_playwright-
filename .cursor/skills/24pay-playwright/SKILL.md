@@ -194,7 +194,7 @@ npm run dev          # 啟動 index.js（headless browser）
 ### 跑量文案（`formatMerchantPaymentAmountNotif`）
 
 - 先過濾掉 `successAmount === 0` 的商戶，再輸出「排名前五的商户」清單與分隔線後的通道明細。
-- 通道推斷：`memberName` 含 `_` 時取最後一段小寫；`gotyme` → `GoTyme扫码`、`gcash` → `GCas扫码`、`maya` → `Maya直连`；其餘查 `UNCERTAIN_CHANNEL_MAP`（key 為商戶名小寫），沒有則「找不到通道」。
+- 通道推斷：`memberName` 含 `_` 時取最後一段小寫；`gotyme` → `GoTyme扫码`、`gcash` → `GCash扫码`、`maya` → `Maya直连`、`qrph` → `QRPH扫码`；其餘查 `UNCERTAIN_CHANNEL_MAP`（key 為商戶名小寫），沒有則「找不到通道」。
 
 ### 相關 page／tools API
 

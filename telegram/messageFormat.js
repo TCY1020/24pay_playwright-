@@ -147,7 +147,7 @@ const messageFormat = {
       if(channelName.toLowerCase() === 'gotyme') {
         body += `${merchantName}\nGoTyme扫码 ${successAmount}\n——————————\n`
       }else if(channelName.toLowerCase() === 'gcash') {
-        body += `${merchantName}\nGCas扫码 ${successAmount}\n——————————\n`
+        body += `${merchantName}\nGCash扫码 ${successAmount}\n——————————\n`
       }else if(channelName.toLowerCase() === 'maya') {
         body += `${merchantName}\nMaya直连 ${successAmount}\n——————————\n`
       }else if(channelName.toLowerCase() === 'qrph') {
