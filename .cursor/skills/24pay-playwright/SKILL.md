@@ -1,247 +1,78 @@
 ---
 name: 24pay-playwright
 description: >-
-  24pay Playwright 常駐服務：Jili 後台餘額監控（/monitor_on|/monitor_off）與 /start
-  批次刷新、商戶跑量定時通知，並彙整 Upstream（FastPay／TGPay／L7Pay）餘額與低／高水位循環警報。
-  使用於修改此 repo、除錯 Playwright 流程、Telegram 通知、config.json 或 auth 狀態檔相關工作時。
+  修改或除錯 24pay Playwright 常駐服務的步驟：Jili 批次刷新（/start）、餘額監控（/monitor_on、/monitor_off）、商戶跑量排程、Upstream（FastPay、TGPay、L7Pay）餘額與低／高水位警報、Telegram 文案、config.json 與 jili_auth.json。
+  使用於改 flow、usecase、jiliTools、messageFormat、Telegram 指令、簽章或除錯通知沒發出、餘額 N/A、auth 失效時。
 ---
 
-# 24pay Playwright 專案
+# 修改與除錯 24pay Playwright
 
-Node.js（ES modules）+ Playwright + `node-telegram-bot-api` + `otplib`。主程式常駐執行三條線：**Jili 後台**（storageState 登入 + Telegram 指令驅動的批次刷新／餘額監控）、**商戶跑量定時通知**（成員統計頁依 UTC+8 報表時段排程），以及 **Upstream API**（FastPay／FastPay 黑名單／TGPay／L7Pay）餘額彙整與低／高水位循環警報。
+專案地圖、分層、命名與 `config.json` 鍵名在 `AGENTS.md`（此檔列在 `.gitignore`，只留本機）。這裡只寫改動時要守的步驟與不變量。不要在回覆或文件裡貼設定檔、token、密碼或 auth JSON。
 
-## 目錄與責任
+## 先決定改哪一層
 
-| 路徑 | 用途 |
-|------|------|
-| `index.js` | 主程式入口：組裝 config／Telegram／`BrowserTools`、啟動低餘額警報、以 `jili_auth.json` 建 jili context、啟動商戶跑量通知、註冊 Telegram 指令 |
-| `config.js` | 自專案根目錄讀取 `config.json`（`getConfig()`） |
-| `config.json` | 機密與業務參數（勿提交版本庫；勿在對話中貼實際 token／密碼） |
-| `manual.js` | 手動登入工具：`uploadAuthJiliAuthToGce()` 產生並上傳 `jili_auth.json`，`loginAdminJili()` 驗證 admin 登入 |
-| `daily-manual.js` | 每日手動流程入口：先刷新並上傳 jili auth，再執行 admin 登入檢查 |
-| `tools.js` | 共用工具（無 page）：`sleep`、`filterBalanceList`、`getAscendingSortList`、`getUtc8Parts`、`getDelayToNextReport`、`formatAmountWithCommas({ amount, maximumFractionDigits = 2 })` |
-| `sing.js` | Upstream 簽章：`sing.fastPay({ params, key })`（排除空值／`sign` 後排序組字串，MD5 小寫 hex） |
-| `upstreamApi.js` | Upstream HTTP：`getFastPayBalance`、`getTgPayBalance`、`getL7PayBalance`（僅打 API，不含簽章／業務組裝） |
-| `telegram/telegram.js` | `TelegramTools`：polling、`onMessage`、`sendGroupMessage` |
-| `telegram/messageFormat.js` | **所有** Telegram 業務文案集中處（見下方「Telegram 文案」）；**對外文案統一簡體中文** |
-| `telegram/registerTelegramCommands.js` | Telegram 指令註冊（`/start`、`/monitor_on`、`/monitor_off`、`/help`）；指令狀態回覆字串寫在此檔（簡體）；執行時仍依賴 `jiliContext`／`jiliPage` |
-| `src/infra/browser.js` | `BrowserTools`：`chromium.launch`（建構參數 `headless`，`index.js` 預設 `true`） |
-| `src/pages/` | 站台頁面操作：`jiliLoginPage.js`、`jiliTools.js`（`jiliTools`：登入／導頁／通道選擇／餘額表／批次更新／成員統計表／日期區間／`getChannelCardCount` 等） |
-| `src/flows/` | `balanceMonitorFlow`、`refreshCommandFlow`、`lowbalanceAlert`、`merchantPaymentAmountNotif` |
-| `src/usecases/jili/` | Jili 可重用邏輯：餘額查詢（含可選的低餘額篩選 usecase）、`runJiliChannelProcess`／`runJiliMarchantNameProcess`、auth 狀態檢查等 |
-| `src/usecases/upstream/` | Upstream 組裝：`getUpstreamBalances`（簽章 + 打四家 API，回傳原始 JSON） |
+| 任務 | 讀這些檔 |
+|------|----------|
+| 改報表／警報句子 | `telegram/messageFormat.js` |
+| 改指令互斥、幫助文字、狀態回覆 | `telegram/registerTelegramCommands.js` |
+| 改 `/start` 刷新流程 | `src/flows/refreshCommandFlow.js`、`src/usecases/jili/runJiliChannelProcess.js` |
+| 改餘額監控輪詢 | `src/flows/balanceMonitorFlow.js` |
+| 改低／高水位循環 | `src/flows/lowbalanceAlert.js` |
+| 改跑量排程或表格欄位 | `src/flows/merchantPaymentAmountNotif.js`、`jiliTools.getMemberDataList` |
+| 加一家 Upstream | `sing.js`（若要簽章）、`upstreamApi.js`、`getUpstreamBalances.js`、`messageFormat.js`、`lowbalanceAlert.js` 的 `createProviderList` |
+| 登入狀態過期 | `manual.js`、`daily-manual.js`、`ensureJiliAuthState.js` |
 
-## 指令
+頁面點擊留在 `src/pages/jiliTools.js`。金額格式用 `tools.formatAmountWithCommas`，不要在 flow 裡另寫千分位。
 
-```bash
-npm install
-npm run daily-manual # 本機 headed：刷新 jili_auth.json 並上傳，再驗證 admin 登入
-npm run dev          # 啟動 index.js（headless browser）
-```
+## 改 Telegram 文案
 
-- 主程式要求專案根目錄存在 **`jili_auth.json`**，否則 `ensureJiliAuthState` 會 `process.exit(1)` 並提示先跑 `daily-manual` 產生最新狀態檔。
-- 登入成功判斷已改為「離開登入頁 + `label` 文字包含帳號」的雙條件檢查。
+1. 業務報表只改 `messageFormat` 既有方法，或在同一物件加方法。指令狀態句留在 `registerTelegramCommands.js`。
+2. 使用者看得到的字用簡體。
+3. 金額在呼叫端先格式化再傳入。警報門檻沿用 `formatThresholdWan`：能整除 10000 顯示「N万」，否則千分位且小數位 0。
+4. 刷新報表維持現有分支：全部成功時成功名單帶 `(N张)`；有任一失敗時成功段只列名稱，失敗段附 `stripAnsi` 後的錯誤，並加上「>>> 失败的部分请手动刷新」。兩種情況都有「>>> 皆已刷新完成」。
 
-## 主程式啟動（`index.js`）
+## 加或改 Upstream
 
-依序：
+1. HTTP 只放 `upstreamApi.js`。簽章只放 `sing.js`。`getUpstreamBalances` 負責組 params 並回傳原始 JSON，不要在那裡組 Telegram 句子。
+2. FastPay 金額用 `data?.[0]?.totalAmount`。TGPay 與 L7Pay 用 `param?.balance`，請求鍵維持 `parter`。
+3. 餘額監控與 `/start` 的 Upstream 段都走 `formatUpstreamBalanceReport`。缺值顯示 `N/A`（`formatAmountWithCommas` 對非數字的回傳）。
+4. 水位警報要在 `createProviderList` 加同一家，並在 `config.json` 的低／高水位物件加對應鍵。門檻 `<= 0` 表示該方向不監控。
 
-1. `getConfig()` + `TelegramTools`，並 `startPolling()`。
-2. `startLowBalanceAlertFlow({ tools, telegramTools, groupChatId, config })`（**不** `await`，不依賴 browser／登入，polling 啟動後立即開跑）。
-3. `ensureJiliAuthState()` 確認 `jili_auth.json` 存在。
-4. `new BrowserTools({ headless: true })` → `launchBrowser()`。
-5. jili：以 `storageState: jili_auth.json` 建 context → `checkJiliLoginPage`。
-6. `merchantPaymentAmountNotif({ jiliContext, telegramTools, config })`（**不** `await`；另開 page，依 `REPORT_HOURS_UTC8_LIST` 排程）。
-7. `registerTelegramCommands({ telegramTools, config, jiliContext, jiliPage })`。
+水位狀態在記憶體，每家獨立，重啟後回到「等低水位」：
 
-## `config.json` 鍵（僅列名稱）
+1. 等低水位：餘額 `<` 低門檻才發送，滿 2 次（`NOTIFY_LIMIT`）改等高水位。
+2. 等高水位：餘額 `>=` 高門檻才發送，滿 2 次改回等低水位。
+3. 這輪條件不成立（含落在兩門檻之間）時，該家 `sentCount` 歸零，不換方向。
+4. 餘額不是數字則略過該家，不改狀態。
 
-實際值由部署環境提供；修改程式時對照 `index.js` 與各 flow 取用欄位即可。**勿在對話／skill 範例中貼實際密鑰。**
+## 改 Telegram 指令
 
-目前主程式會用到：
+- `isProcessing` 只鎖 `/start`。進行中回「正在处理中，请稍后再试」。
+- `/monitor_on` 不可 `await` `startBalanceMonitorFlow`，也不可佔用 `isProcessing`。`isMonitorRunning = false` 必須掛在該 promise 的 `.finally`。同步 `try/finally` 會立刻清旗標，讓 `/monitor_off` 以為沒在跑。
+- `/monitor_off` 只把 `stopMonitor` 設為 true。迴圈在本輪或 `sleep` 之後才停。
+- 未知的 `/` 指令回與 `/help` 相同的 `HELP_TEXT`。不是 `/` 開頭的訊息略過。
 
-- `TELEGRAM_BOT_TOKEN`、`BALANCE_NOTIFICATION_GROUP_CHAT_ID`
-- `RESEARCH_INTERVAL_MS`（餘額監控輪詢間隔）
-- `LOW_BALANCE_ALERT_INTERVAL_MS`（低餘額警報輪詢間隔，預設 5000ms）
-- `UPSTREAM_LOW_BALANCE_THRESHOLD`：`{ FASTPAY, FASTPAY_BLACK, TGPAY, L7PAY }`（各家低水位；`0` 代表不監控該方向）
-- `UPSTREAM_HIGH_BALANCE_THRESHOLD`：`{ FASTPAY, FASTPAY_BLACK, TGPAY, L7PAY }`（各家高水位；`0` 代表不監控該方向）
-- `ACCOUNT_JILI`、`ACCOUNT_JILI_ADMIN`（登入成功時 `label` 文字比對用帳號特徵）
-- `GCASH_LOW_BALANCE_THRESHOLD`
-- `REFRESH_CHANNEL_NAME_LIST`（`/start` 時並行刷新的通道名稱）
-- `MERCHANT_LIST`（`/start` 批次刷新時要處理的商戶集合）
-- `NOTIFY_CUSTOMER_SERVICE_LIST`（低餘額／高水位警報訊息末尾 @ 用戶名）
-- `REPORT_HOURS_UTC8_LIST`（商戶跑量通知時段，UTC+8 的 `HH:mm` 字串陣列，供 `getDelayToNextReport`）
-- `MERCHANT_PAYMENT_AMOUNT_NOTIF_LIST`（跑量通知訊息開頭要 @ 的用戶名陣列）
-- `UNCERTAIN_CHANNEL_MAP`（商戶名小寫 → 通道文案；未知通道 fallback「找不到通道」）
-- Upstream（由 `getUpstreamBalances` 讀取）：
-  - `FASTPAY`：`MERCHANT_NO`／`KEY`／`DOMAIN`
-  - `FASTPAY_BLACK`：`MERCHANT_NO`／`KEY`／`DOMAIN`
-  - `TGPAY`：`PARTNER`／`DOMAIN`
-  - `L7PAY`：`PARTNER`／`DOMAIN`（API 形態與 TGPay 相同：`POST {domain}/payment/query/balance`，params 鍵為 `parter`）
+## 改三條排程時不要打破的行為
 
-## Telegram 文案（`telegram/messageFormat.js`）
+**餘額監控**（`startBalanceMonitorFlow`）：`shouldStop` 預設恆為 false。第一次不等 `RESEARCH_INTERVAL_MS`，其後每輪先 sleep 再查一次停止旗標。每輪先 `getUpstreamBalances`，再查 Gotyme（通道名 `Gotyme`，彙總列「总共」）。單輪錯誤只 `console.error`。
 
-業務報表／轉發文案**只**放此檔（default export 物件 `messageFormat`）。指令狀態字串仍在 `registerTelegramCommands.js`。  
-**對外輸出（Telegram 業務文案與指令狀態回覆）統一使用簡體中文**；註解／`console` 可不強制。
+**跑量通知**：`getDelayToNextReport` 吃已排序的當日 `HH:mm`。每輪在 `finally` 再 `scheduleNext()`，失敗也要排下一次。日期字串是 UTC+8 的 `YYYY-MM-DD`（月日有補零）。`inputStartTimeEndTime` 打完日期會按 Enter 並再等 5 秒。Top5 先依 `successAmount` 升序再反轉取 5 筆；`formatMerchantPaymentAmountNotif` 會拿掉 `successAmount === 0`，因此五筆都是 0 時清單是空的，正文只留標題和分隔線。通道：名稱含 `_` 時取最後一段；`gotyme`（GoTyme扫码）、`gcash`（GCash扫码）、`maya`（Maya直连）、`qrph`（QRPH扫码）、`grabpay`（GrabPay原生）有固定簡體標籤，其餘查 `UNCERTAIN_CHANNEL_MAP`（key 為商戶全名小寫），沒有則「找不到通道」。
 
-| 方法 | 用途 | 呼叫端 |
-|------|------|--------|
-| `formatJiliBalanceReport` | `Gotyme总余: …` | `balanceMonitorFlow` |
-| `formatUpstreamBalanceReport` | FastPay／黑名单／TGPay／L7Pay 总余 | `balanceMonitorFlow`、`refreshCommandFlow` |
-| `formatLowBalanceAlert` | 低于水位警報（`XXX总余: N 已经低于Y万，请注意`） | `lowbalanceAlert` |
-| `formatHighBalanceAlert` | 高于水位警報（`XXX总余: N 已经高于Y万，请注意`） | `lowbalanceAlert` |
-| `buildRefreshReportText` | `/start` 通道／商戶刷新結果 | `refreshCommandFlow` |
-| `formatMerchantPaymentAmountNotif` | 商戶跑量 Top5 正文（先過濾 `successAmount === 0`） | `merchantPaymentAmountNotif` |
+**通道刷新**：選通道 → 狀態「开启」→ `reSearch`（`buttonIndex: 1`）→ 讀「共 N 条」→ 逐頁全選並按「更新」。回傳 `{ name, isMerchant, message, cardCount }`，`message === 'success'` 或錯誤字串。沒有通道也沒有商戶時，回「没有需要刷新的通道或商户名称」，且不查 Upstream。
 
-金額千分位一律先經 `tools.formatAmountWithCommas({ amount, maximumFractionDigits })` 再傳入 format 方法。`maximumFractionDigits` 預設 `2`（只設上限、不強制補 `.00`）。
+## 更新登入狀態
 
-## Telegram 指令（`telegram/registerTelegramCommands.js`）
+`npm run daily-manual` 的順序是程式裡的順序：先 `loginAdminJili()`，再 `uploadAuthJiliAuthToGce()`。兩者都是 headed。
 
-啟動時**不會**自動跑餘額監控；批次刷新／餘額監控皆由 Telegram 指令觸發：
+登入成功條件在 `jiliTools.login`：最多等 300 秒離開 hash 含 `/login` 的頁，再等 `label` 出現對應帳號（jili 用 `ACCOUNT_JILI`，admin 用 `ACCOUNT_JILI_ADMIN`）。`goToUrl` 有傳 `account` 時，15 秒內看不到該文字會丟「未登入（auth.json 失效）」。常駐程式的 `checkJiliLoginPage` 只等 5 秒的 `ACCOUNT_JILI` 文字，失敗不結束行程。
 
-| 指令 | 行為 |
-|------|------|
-| `/start` | 批次刷新通道／商戶（`runRefreshCommandFlow`）；以 `isProcessing` 互斥，進行中再送會回「正在处理中，请稍后再试」 |
-| `/monitor_on` | 背景啟動 `startBalanceMonitorFlow`（**不** `await`、**不**佔用 `isProcessing`）；已在跑則提示「余额监控已在运行中」 |
-| `/monitor_off` | 設 `stopMonitor = true`；本輪查詢或 `sleep` 結束後停止 |
-| `/help` | 回傳可用指令說明（`HELP_TEXT`，簡體） |
-| 其他以 `/` 開頭的未知指令 | 回傳與 `/help` 相同內容；非 `/` 開頭的一般訊息忽略 |
+## 除錯
 
-狀態旗標：
-
-- `isProcessing`：僅鎖住 `/start`，避免並行兩次刷新。
-- `isMonitorRunning` / `stopMonitor`：控制監控生命週期；`/monitor_on` **不** `await` flow，必須把 `isMonitorRunning = false` 掛在 promise 的 `.finally`（不可用同步 `try/finally`，否則會立刻清旗標，導致 `/monitor_off` 誤判未運行）。
-
-分頁關係：`/start` 在 `jiliContext` 內對每個通道／商戶 `newPage()`；監控使用啟動時建立的那張 `jiliPage`。兩者不同 page，可並跑。
-
-## Upstream 餘額（`getUpstreamBalances`）
-
-- 入口：`src/usecases/upstream/getUpstreamBalances.js` → `getUpstreamBalances({ config })`。
-- 流程：
-  1. FastPay／FastPay 黑名單：`sing.fastPay` 對 `merchantNo` 簽章 → `upstreamApi.getFastPayBalance`（`POST {domain}/api/account/searchAccount`）。
-  2. TGPay：`upstreamApi.getTgPayBalance`（`POST {domain}/payment/query/balance`，params 鍵為 `parter`）。
-  3. L7Pay：`upstreamApi.getL7PayBalance`（與 TGPay 同路徑／同 params 鍵 `parter`，domain／partner 來自 `config.L7PAY`）。
-- 回傳：`{ fastPayBalanceData, fastPayBlackBalanceData, tgPayBalanceData, l7PayBalanceData }`（原始 API JSON）。
-- 金額路徑（flow 內取用）：
-  - FastPay／黑名單：`data?.[0]?.totalAmount`
-  - TGPay／L7Pay：`param?.balance`
-- 分層：簽章 → `sing.js`；HTTP → `upstreamApi.js`；組裝 → usecase；文案 → `telegram/messageFormat.js`。
-
-## 批次刷新（`refreshCommandFlow`）
-
-- 入口：`runRefreshCommandFlow({ chatId, channelNameList, jiliContext, telegramTools, merchantList, config })`（需 `config` 以查 Upstream）。
-- 對 `REFRESH_CHANNEL_NAME_LIST` 每個名稱各開一頁，並行 `runJiliChannelProcess`。
-- 若 `MERCHANT_LIST` 非空，另開一頁跑 `runJiliMarchantNameProcess`。
-- `Promise.all` 彙整結果後：
-  1. `messageFormat.buildRefreshReportText({ rowList })` 產出刷新段；
-  2. `getUpstreamBalances` → `messageFormat.formatUpstreamBalanceReport` 產出 Upstream 段（含 L7Pay）；
-  3. 回傳 `${jiliReportText}\n${upstreamReportText}`。
-- 無工作時回「没有需要刷新的通道或商户名称」（不查 Upstream）。
-
-### 通道刷新（`runJiliChannelProcess`）
-
-- 選通道 → 狀態「开启」→ `reSearch` → `jiliTools.getChannelCardCount` 讀分頁 `span.el-pagination__total.is-first`（「共 N 条」）→ 逐頁全選並批次「更新」。
-- 回傳扁平物件：`{ name, isMerchant, message, cardCount }`（`message === 'success'` 或錯誤字串）。
-
-### 刷新報表文案（`messageFormat.buildRefreshReportText`）
-
-- 分「通道」／「商户名称」兩段；失敗訊息會 `stripAnsi`。
-- **全部成功**：成功清單帶張數，格式如 `通道名 (N张)`，以 `,\n` 連接。
-- **有任一失敗**：成功段只列名稱（不帶張數），失敗段附錯誤訊息，結尾加「>>> 失败的部分请手动刷新」。
-- 結尾皆有「>>> 皆已刷新完成」。
-
-## 餘額監控（`balanceMonitorFlow`）
-
-- 入口：`startBalanceMonitorFlow({ tools, jiliPage, telegramTools, groupChatId, config, shouldStop })`。
-- `shouldStop` 預設 `() => false`；loop 條件為 `while (!shouldStop())`，非首次執行前 `sleep(RESEARCH_INTERVAL_MS)`，sleep 後再檢查一次。
-- 每輪：
-  1. `getUpstreamBalances({ config })` 取四家 Upstream 餘額；
-  2. `getChannelAllAccountBalance` 查 Gotyme（彙總列名稱為簡體「总共」，與 `jiliTools.getBalanceList` 一致）；
-  3. `formatJiliBalanceReport` + `formatUpstreamBalanceReport` 組字串後送到 `groupChatId`。
-- （歷史／可選）`getGcashTooLowBalanceList`、PayMaya／`gcashwap-2` 查詢仍留在 usecase，目前監控 flow 未使用。
-- 單輪錯誤只 `console.error`，不中斷 loop；停止靠 `shouldStop`（由 `/monitor_off` 驅動）。
-
-## Upstream 低餘額高水位循環警報（`lowbalanceAlert`）
-
-- 入口：`startLowBalanceAlertFlow({ tools, telegramTools, groupChatId, config })`（**不** await，不需要 Playwright／jili page）。
-- 每 `LOW_BALANCE_ALERT_INTERVAL_MS`（預設 5 秒）查一次 `getUpstreamBalances`，每家各自維護記憶體狀態。
-- Provider：`FASTPAY`、`FASTPAY_BLACK`、`TGPAY`、`L7PAY`（L7Pay 金額路徑為 `l7PayBalanceData?.param?.balance`，與 TGPay 相同，**不是** FastPay 的 `data?.[0]?.totalAmount`）。
-- 狀態循環（每家獨立）：
-  1. 預設等低水位：`balance < UPSTREAM_LOW_BALANCE_THRESHOLD` → 發 `formatLowBalanceAlert`，累計發送次數，**滿 2 次**後切換等高水位。
-  2. 等高水位：`balance >= UPSTREAM_HIGH_BALANCE_THRESHOLD` → 發 `formatHighBalanceAlert`，**滿 2 次**後切回等低水位。
-  3. 條件未觸發（餘額在低高水位之間）：重置該家發送計數，不換方向。
-  4. 某方向水位 `<= 0` → 該方向不監控（例如 `FASTPAY_BLACK` 兩方向均設 0）。
-  5. API 取不到數字（null／N/A）→ 該輪略過該家。
-- 通知對象：`NOTIFY_CUSTOMER_SERVICE_LIST`。
-- 狀態僅在記憶體；重啟後每家重設為「等低水位」。
-- 文案內部用 `formatThresholdWan`：整萬數字顯示為「10万」，否則千分位數字。
-
-## 商戶跑量定時通知（`merchantPaymentAmountNotif`）
-
-- 入口：`merchantPaymentAmountNotif({ jiliContext, telegramTools, config })`（**不** await；`index.js` 在 jili 登入檢查後啟動）。
-- 另開一張 page，導向成員統計：`#/member_system/member_statistics`；之後重用同一張 page。
-- 排程：`tools.getDelayToNextReport({ reportHourList: config.REPORT_HOURS_UTC8_LIST })` 算到下一個 UTC+8 報表時點的毫秒數 → `setTimeout`；每輪結束（成功或失敗）在 `finally` 再呼叫 `scheduleNext()`，形成循環。
-- 每輪步驟：
-  1. `tools.getUtc8Parts()` 取當日 UTC+8 年月日與時分。
-  2. `jiliTools.inputStartTimeEndTime`：填「开始日期／结束日期」為當日 `YYYY-M-D`（月日來自 `getUtc8Parts`，可能為單位數），`type` 後 `Enter` 確認並 `waitForTimeout(5000)`。
-  3. `selectPageSize` 選 500 條 → `reSearch({ buttonIndex: 0 })`。
-  4. 讀頁面「成功金额」卡片為當日總跑量（經 `formatAmountWithCommas`）。
-  5. `jiliTools.getMemberDataList` 刮表格 → 依 `successAmount` 降序取 Top5。
-  6. `messageFormat.formatMerchantPaymentAmountNotif` 組正文；header 為 `@用戶…` + `M/D HH:mm 总跑量 …`（時分 `padStart(2, '0')`）。
-  7. 送到 `BALANCE_NOTIFICATION_GROUP_CHAT_ID`；錯誤只 `console.error`，不中斷排程。
-- 分頁關係：與 `/start`、餘額監控各自用不同 page，可並跑。
-
-### 跑量文案（`formatMerchantPaymentAmountNotif`）
-
-- 先過濾掉 `successAmount === 0` 的商戶，再輸出「排名前五的商户」清單與分隔線後的通道明細。
-- 通道推斷：`memberName` 含 `_` 時取最後一段小寫；`gotyme` → `GoTyme扫码`、`gcash` → `GCash扫码`、`maya` → `Maya直连`、`qrph` → `QRPH扫码`；其餘查 `UNCERTAIN_CHANNEL_MAP`（key 為商戶名小寫），沒有則「找不到通道」。
-
-### 相關 page／tools API
-
-- `jiliTools.getMemberDataList({ page })`：掃 `.el-table__body tbody tr.el-table__row`，回傳含 `memberName`、`successAmount` 等欄位。
-- `jiliTools.getBalanceList({ page })`：空名稱列標記為「总共」（簡體）；`getChannelAllAccountBalance` 以同字串找彙總列。
-- `jiliTools.inputStartTimeEndTime({ page, startTime, endTime })`：填日期後按 Enter 並等待 5 秒，避免日期選擇器未確認。
-- `tools.getUtc8Parts(date?)`：回傳 UTC+8 的 `year/month/day/hour/minute/second`（數字）。
-- `tools.getDelayToNextReport({ reportHourList })`：`reportHourList` 為當日 `HH:mm` 字串陣列（需已排序）；找下一個大於現在的時點，若皆已過則用翌日第一個。
-
-## 開發慣例
-
-- **模組**：`"type": "module"`，使用 `import`/`export`。
-- **陣列命名**：只要值是陣列，常數、變數、參數、以及回傳陣列的函式名稱，結尾一律用 `List`（`config.json` 鍵用 `_LIST`）。
-  - 變數／參數：`providerList`、`alertList`、`rowList`、`merchantList`、`merchantTop5List`
-  - 常數：`HELP_LINE_LIST`
-  - 函式：`createProviderList`、`getBalanceList`、`filterBalanceList`、`getAscendingSortList`
-  - config 鍵：`REFRESH_CHANNEL_NAME_LIST`、`MERCHANT_LIST`、`NOTIFY_CUSTOMER_SERVICE_LIST`、`REPORT_HOURS_UTC8_LIST`、`MERCHANT_PAYMENT_AMOUNT_NOTIF_LIST`
-  - 非陣列（物件、數字、字串、Playwright locator、`UNCERTAIN_CHANNEL_MAP`）不要加 `List`。
-- **新流程**：優先放在 `src/flows/`。
-- **Telegram 文案**：一律放 `telegram/messageFormat.js`；對外字串用**簡體**；勿再於 `src/usecases/*/messageFormat*` 新增檔案。
-- **Jili 分層**：
-  - 流程編排 → `src/flows/refreshCommandFlow.js`、`balanceMonitorFlow.js`、`merchantPaymentAmountNotif.js`
-  - 業務步驟 → `src/usecases/jili/`（如 `runJiliChannelProcess`）
-  - Telegram 文案 → `telegram/messageFormat.js`
-  - 頁面級共用操作 → `src/pages/jiliTools.js`（`jiliTools`：如 `getChannelCardCount`、`selectChannelName`、`clickBatchUpdatButton`、`refreshAndWaitForBalanceTable`、`getMemberDataList`、`inputStartTimeEndTime`）
-  - 共用非 page 工具 → 根目錄 `tools.js`
-- **Upstream 分層**：
-  - 簽章 → `sing.js`
-  - HTTP → `upstreamApi.js`（`getFastPayBalance`／`getTgPayBalance`／`getL7PayBalance`）
-  - 組裝 → `src/usecases/upstream/getUpstreamBalances.js`
-  - 文案 → `telegram/messageFormat.formatUpstreamBalanceReport`
-- **選擇器**：Jili 端大量依賴 Element UI class（`.el-select`、`tbody tr` 等）。改版前端時易碎，改動需實際跑頁驗證。
-- **Lint**：`eslint.config.js`；改完可對修改過的檔案跑專案既有 lint 流程（若 CI 有則對齊 CI）。
-
-## 除錯檢查清單
-
-1. `config.json` 是否存在且 JSON 合法（含 `FASTPAY`／`FASTPAY_BLACK`／`TGPAY`／`L7PAY`）。
-2. `jili_auth.json` 是否存在、是否過期（`jiliTools.goToUrl` 會以畫面文字判斷未登入）。
-3. Telegram：`BALANCE_NOTIFICATION_GROUP_CHAT_ID` 與 bot 是否已在群內；polling 是否與其他程序重複佔用 token。
-4. 餘額監控未通知：確認是否已送 `/monitor_on`；`/monitor_off` 後需等本輪或 sleep 結束才真正停。
-5. Upstream 餘額顯示 `N/A` 或失敗：檢查對應 DOMAIN／簽章 KEY、網路，以及 flow 取用的 JSON 路徑是否仍正確（L7Pay／TGPay 用 `param.balance`）。
-6. Playwright：本機除錯可暫時將 `index.js` 的 `BrowserTools({ headless: true })` 改為 `false`（僅限本機，勿把 headed 當預設提交）。
-7. 低餘額警報一直未發：確認 `UPSTREAM_LOW_BALANCE_THRESHOLD` 對應家的值 `> 0`；若已發過 2 次，需等餘額回升到 `UPSTREAM_HIGH_BALANCE_THRESHOLD` 再發 2 次後才會回到等低水位。重啟程式可重置所有狀態。
-8. 商戶跑量未通知：確認 `REPORT_HOURS_UTC8_LIST` 非空且時分格式為 `HH:mm`；成員統計頁日期是否有按 Enter 確認；Top5 全為 0 時正文會變空（`formatMerchantPaymentAmountNotif` 會濾掉 `successAmount === 0`）。
-9. Gotyme 總餘為 `N/A`：確認 `jiliTools.getBalanceList` 與 `getChannelAllAccountBalance` 對彙總列皆用「总共」。
-
-## 安全
-
-- 永遠不要把真實 `config.json` 或 `*_auth.json` 內容貼進 issue／聊天／skill 範例。
-- `.gitignore` 應維持忽略憑證與本機狀態檔；新增密文路徑時同步更新 ignore。
+1. `config.json` 在專案根目錄且 JSON 合法。讀取失敗時 `getConfig()` 回 `{}`，後續會在點欄位時爆掉。
+2. `jili_auth.json` 要在執行 `npm run dev` 的工作目錄。過期時看 `goToUrl` 的未登入錯誤。
+3. 群組沒收到訊息：核對 `BALANCE_NOTIFICATION_GROUP_CHAT_ID`、bot 是否在群內、是否有另一個行程用同一 token polling。
+4. 餘額監控沒報：要先送 `/monitor_on`。`/monitor_off` 之後要等本輪或 sleep 結束。
+5. Upstream 是 `N/A`：查該家 `DOMAIN`、FastPay 的 `KEY`，以及 flow 是否仍用上面的 JSON 路徑。
+6. 低水位一直不發：該家低門檻要 `> 0`。已發滿 2 次後會改等高水位，重啟才會把狀態清回等低水位。
+7. 跑量沒發：`REPORT_HOURS_UTC8_LIST` 非空且為 `HH:mm`；成員統計的日期要有按 Enter。
+8. Gotyme 總餘是 `N/A`：彙總列名稱要仍是「总共」。
