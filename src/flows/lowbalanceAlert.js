@@ -52,37 +52,34 @@ const getNextAlertList = ({ providerList, providerStates }) => {
     const numericBalance = toNumericBalance(provider.balance)
     if (numericBalance == null) continue
 
-    const state = providerStates[provider.key] ?? { waitFor: 'low', sentCount: 0 }
+    const lowThreshold = toNumericBalance(provider.lowThreshold)
+    const highThreshold = toNumericBalance(provider.highThreshold)
+    const isLowEnabled = lowThreshold != null && lowThreshold > 0
+    const isHighEnabled = highThreshold != null && highThreshold > 0
+    if (!isLowEnabled && !isHighEnabled) continue
+
+    const state = providerStates[provider.key] ?? { waitFor: 'either', sentCount: 0 }
     providerStates[provider.key] = state
 
-    if (state.waitFor === 'low') {
-      const lowThreshold = toNumericBalance(provider.lowThreshold)
-      if (lowThreshold == null || lowThreshold <= 0) continue
+    const isLow = isLowEnabled && numericBalance < lowThreshold
+    const isHigh = isHighEnabled && numericBalance >= highThreshold
+    const canAlertLow = state.waitFor === 'either' || state.waitFor === 'low'
+    const canAlertHigh = state.waitFor === 'either' || state.waitFor === 'high'
 
-      if (numericBalance < lowThreshold) {
-        lowAlertList.push({ label: provider.label, balance: numericBalance, threshold: lowThreshold })
-        state.sentCount += 1
+    if (isLow && canAlertLow) {
+      lowAlertList.push({ label: provider.label, balance: numericBalance, threshold: lowThreshold })
+      state.sentCount += 1
 
-        if (state.sentCount >= NOTIFY_LIMIT) {
-          state.waitFor = 'high'
-          state.sentCount = 0
-        }
-      } else {
+      if (state.sentCount >= NOTIFY_LIMIT) {
+        state.waitFor = isHighEnabled ? 'high' : 'either'
         state.sentCount = 0
       }
-
-      continue
-    }
-
-    const highThreshold = toNumericBalance(provider.highThreshold)
-    if (highThreshold == null || highThreshold <= 0) continue
-
-    if (numericBalance >= highThreshold) {
+    } else if (isHigh && canAlertHigh) {
       highAlertList.push({ label: provider.label, balance: numericBalance, threshold: highThreshold })
       state.sentCount += 1
 
       if (state.sentCount >= NOTIFY_LIMIT) {
-        state.waitFor = 'low'
+        state.waitFor = isLowEnabled ? 'low' : 'either'
         state.sentCount = 0
       }
     } else {
