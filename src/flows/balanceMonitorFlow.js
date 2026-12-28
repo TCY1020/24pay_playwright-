@@ -1,5 +1,5 @@
 import messageFormat from '../../telegram/messageFormat.js'
-import getChannelAllAccountBalance from '../usecases/jili/getChannelAllAccountBalance.js'
+import getJiliChannelBalanceMap from '../usecases/jili/getJiliChannelBalanceMap.js'
 import getUpstreamBalances from '../usecases/upstream/getUpstreamBalances.js'
 
 const startBalanceMonitorFlow = async ({
@@ -20,10 +20,14 @@ const startBalanceMonitorFlow = async ({
 
     try {
       const balances = await getUpstreamBalances({ config })
-
-      const gotymeBalanceData = await getChannelAllAccountBalance({ page: jiliPage, channelName: 'Gotyme' })
+      const jiliBalanceMap = await getJiliChannelBalanceMap({
+        page: jiliPage,
+        channelNameList: config.REFRESH_CHANNEL_NAME_LIST,
+      })
       const jiliBalanceReportText = messageFormat.formatJiliBalanceReport({
-        gotymeBalance: tools.formatAmountWithCommas({ amount: gotymeBalanceData?.balance ?? 'N/A' }),
+        gotymeBalance: tools.formatAmountWithCommas({ amount: jiliBalanceMap.Gotyme ?? 'N/A' }),
+        payMayaBalance: tools.formatAmountWithCommas({ amount: jiliBalanceMap.PayMaya ?? 'N/A' }),
+        gcashwap_2Balance: tools.formatAmountWithCommas({ amount: jiliBalanceMap['gcashwap-2'] ?? 'N/A' }),
       })
       const upstreamBalanceReportText = messageFormat.formatUpstreamBalanceReport({
         fastPayBalance: tools.formatAmountWithCommas({ amount: balances.fastPayBalanceData?.data?.[0]?.totalAmount ?? 'N/A' }),

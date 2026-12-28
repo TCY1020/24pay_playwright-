@@ -57,8 +57,8 @@ const messageFormat = {
     return `FastPay总余: ${fastPayBalance}\nFastPay黑名单总余: ${fastPayBlackBalance}\nTGPay总余: ${tgPayBalance}\nL7Pay总余: ${l7PayBalance}`
   },
 
-  formatJiliBalanceReport({ gotymeBalance = 'N/A' }) {
-    return `\nGotyme总余: ${gotymeBalance}`
+  formatJiliBalanceReport({ gotymeBalance = 'N/A', payMayaBalance = 'N/A', gcashwap_2Balance = 'N/A' }) {
+    return `\nGotyme总余: ${gotymeBalance}\nPayMaya总余: ${payMayaBalance}\nGcashwap-2总余: ${gcashwap_2Balance}`
   },
 
   formatLowBalanceAlert({ alertList = [], notifyUserText = '' }) {

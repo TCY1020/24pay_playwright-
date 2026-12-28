@@ -15,8 +15,8 @@ description: >-
 |------|----------|
 | 改報表／警報句子 | `telegram/messageFormat.js` |
 | 改指令互斥、幫助文字、狀態回覆 | `telegram/registerTelegramCommands.js` |
-| 改 `/start` 刷新流程 | `src/flows/refreshCommandFlow.js`、`src/usecases/jili/runJiliChannelProcess.js` |
-| 改餘額監控輪詢 | `src/flows/balanceMonitorFlow.js` |
+| 改 `/start` 刷新流程 | `src/flows/refreshCommandFlow.js`、`src/usecases/jili/runJiliChannelProcess.js`、`src/usecases/jili/getJiliChannelBalanceMap.js` |
+| 改餘額監控輪詢 | `src/flows/balanceMonitorFlow.js`、`src/usecases/jili/getJiliChannelBalanceMap.js` |
 | 改低／高水位循環 | `src/flows/lowbalanceAlert.js` |
 | 改跑量排程或表格欄位 | `src/flows/merchantPaymentAmountNotif.js`、`jiliTools.getMemberDataList` |
 | 加一家 Upstream | `sing.js`（若要簽章）、`upstreamApi.js`、`getUpstreamBalances.js`、`messageFormat.js`、`lowbalanceAlert.js` 的 `createProviderList` |
@@ -55,11 +55,11 @@ description: >-
 
 ## 改三條排程時不要打破的行為
 
-**餘額監控**（`startBalanceMonitorFlow`）：`shouldStop` 預設恆為 false。第一次不等 `RESEARCH_INTERVAL_MS`，其後每輪先 sleep 再查一次停止旗標。每輪先 `getUpstreamBalances`，再查 Gotyme（通道名 `Gotyme`，彙總列「总共」）。單輪錯誤只 `console.error`。
+**餘額監控**（`startBalanceMonitorFlow`）：`shouldStop` 預設恆為 false。第一次不等 `RESEARCH_INTERVAL_MS`，其後每輪先 sleep 再查一次停止旗標。每輪先 `getUpstreamBalances`，再在啟動時那張 `jiliPage` 上依 `REFRESH_CHANNEL_NAME_LIST` 查各通道總餘（彙總列「总共」）。單一通道失敗記為缺值，其餘通道與 Upstream 仍送出。單輪錯誤只 `console.error`。
 
 **跑量通知**：`getDelayToNextReport` 吃已排序的當日 `HH:mm`。每輪在 `finally` 再 `scheduleNext()`，失敗也要排下一次。日期字串是 UTC+8 的 `YYYY-MM-DD`（月日有補零）。`inputStartTimeEndTime` 打完日期會按 Enter 並再等 5 秒。Top5 先依 `successAmount` 升序再反轉取 5 筆；`formatMerchantPaymentAmountNotif` 會拿掉 `successAmount === 0`，因此五筆都是 0 時清單是空的，正文只留標題和分隔線。通道：名稱含 `_` 時取最後一段；`gotyme`（GoTyme扫码）、`gcash`（GCash扫码）、`maya`（Maya直连）、`qrph`（QRPH扫码）、`grabpay`（GrabPay原生）有固定簡體標籤，其餘查 `UNCERTAIN_CHANNEL_MAP`（key 為商戶全名小寫），沒有則「找不到通道」。
 
-**通道刷新**：選通道 → 狀態「开启」→ `reSearch`（`buttonIndex: 1`）→ 讀「共 N 条」→ 逐頁全選並按「更新」。回傳 `{ name, isMerchant, message, cardCount }`，`message === 'success'` 或錯誤字串。沒有通道也沒有商戶時，回「没有需要刷新的通道或商户名称」，且不查 Upstream。
+**通道刷新**：選通道 → 狀態「开启」→ `reSearch`（`buttonIndex: 1`）→ 讀「共 N 条」→ 逐頁全選並按「更新」。回傳 `{ name, isMerchant, message, cardCount }`，`message === 'success'` 或錯誤字串。沒有通道也沒有商戶時，回「没有需要刷新的通道或商户名称」，且不查 Upstream。刷新完成後另開一張 page 進帳號頁查 Jili 通道總餘，用完關掉；不要用監控那張 `jiliPage`。查餘額失敗時刷新報表仍送出，Jili 餘額顯示 `N/A`。
 
 ## 更新登入狀態
 
@@ -76,4 +76,4 @@ description: >-
 5. Upstream 是 `N/A`：查該家 `DOMAIN`、FastPay 的 `KEY`，以及 flow 是否仍用上面的 JSON 路徑。
 6. 水位一直不發：該方向門檻要 `> 0`。同一側發滿 2 次後會改等對側；啟動時若在中間則不發，要等先碰到低或高水位。重啟後狀態清掉，再依當下餘額判斷。
 7. 跑量沒發：`REPORT_HOURS_UTC8_LIST` 非空且為 `HH:mm`；成員統計的日期要有按 Enter。
-8. Gotyme 總餘是 `N/A`：彙總列名稱要仍是「总共」。
+8. Jili 通道總餘是 `N/A`：彙總列名稱要仍是「总共」；通道名要與後台下拉完整字串一致。
